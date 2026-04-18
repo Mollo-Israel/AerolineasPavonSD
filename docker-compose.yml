@@ -1,0 +1,149 @@
+version: '3.9'
+
+services:
+  # ─────────────────────────────────────────────
+  #  NODO 1 – Base de datos relacional principal
+  # ─────────────────────────────────────────────
+  postgres_node1:
+    image: postgres:15-alpine
+    container_name: aeropavon_nodo1
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: aeropavon_nodo1
+      POSTGRES_USER: aeropavon
+      POSTGRES_PASSWORD: aeropavon_secret
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_node1_data:/var/lib/postgresql/data
+      - ./db/init/01_node1_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql
+      - ./db/init/02_seed_data.sql:/docker-entrypoint-initdb.d/02_seed.sql
+    networks:
+      - aeropavon_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aeropavon -d aeropavon_nodo1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─────────────────────────────────────────────
+  #  NODO 2 – Base de datos relacional réplica
+  # ─────────────────────────────────────────────
+  postgres_node2:
+    image: postgres:15-alpine
+    container_name: aeropavon_nodo2
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: aeropavon_nodo2
+      POSTGRES_USER: aeropavon
+      POSTGRES_PASSWORD: aeropavon_secret
+    ports:
+      - "5433:5432"
+    volumes:
+      - pg_node2_data:/var/lib/postgresql/data
+      - ./db/init/01_node1_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql
+    networks:
+      - aeropavon_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aeropavon -d aeropavon_nodo2"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─────────────────────────────────────────────
+  #  NODO 3 – Base de datos NoSQL (MongoDB)
+  # ─────────────────────────────────────────────
+  mongodb_node3:
+    image: mongo:6-jammy
+    container_name: aeropavon_nodo3
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_DATABASE: aeropavon_nodo3
+      MONGO_INITDB_ROOT_USERNAME: aeropavon
+      MONGO_INITDB_ROOT_PASSWORD: aeropavon_secret
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_node3_data:/data/db
+      - ./db/mongo/init.js:/docker-entrypoint-initdb.d/init.js
+    networks:
+      - aeropavon_net
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─────────────────────────────────────────────
+  #  BACKEND – API FastAPI
+  # ─────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: aeropavon_backend
+    restart: unless-stopped
+    environment:
+      # Nodo 1
+      NODE1_DB_URL: postgresql+asyncpg://aeropavon:aeropavon_secret@postgres_node1:5432/aeropavon_nodo1
+      # Nodo 2
+      NODE2_DB_URL: postgresql+asyncpg://aeropavon:aeropavon_secret@postgres_node2:5432/aeropavon_nodo2
+      # Nodo 3
+      NODE3_MONGO_URL: mongodb://aeropavon:aeropavon_secret@mongodb_node3:27017/aeropavon_nodo3?authSource=admin
+      NODE3_MONGO_DB: aeropavon_nodo3
+      # Config general
+      APP_ENV: development
+      CORS_ORIGINS: '["http://localhost:3000","http://localhost:5173","http://frontend:5173"]'
+      SYNC_RETRY_SECONDS: "15"
+      REFUND_DELAY_MINUTES: "15"
+      INITIAL_SOLD_PERCENTAGE: "0.73"
+      INITIAL_RESERVED_PERCENTAGE: "0.03"
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres_node1:
+        condition: service_healthy
+      postgres_node2:
+        condition: service_healthy
+      mongodb_node3:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/api/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    volumes:
+      - ./backend:/app
+      - backend_tickets:/app/tickets_pdf
+    networks:
+      - aeropavon_net
+
+  # ─────────────────────────────────────────────
+  #  FRONTEND – React + Vite
+  # ─────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: aeropavon_frontend
+    restart: unless-stopped
+    environment:
+      VITE_API_URL: http://localhost:8000
+    ports:
+      - "3000:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - aeropavon_net
+
+volumes:
+  pg_node1_data:
+  pg_node2_data:
+  mongo_node3_data:
+  backend_tickets:
+
+networks:
+  aeropavon_net:
+    driver: bridge

@@ -1,0 +1,8 @@
+{
+  "economy_csv": "matrices/cost_matrix_economy_new.csv",
+  "first_class_csv": "matrices/cost_matrix_first_class_new.csv",
+  "time_csv": "matrices/time_matrix.csv",
+  "first_class_multiplier": 1.7,
+  "max_stops": 4,
+  "max_results": 50
+}
